@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!--meta-->
+<link rel="preload" href="/f/BagelFatOne.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/f/Onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<script type="module" src="/app.js"></script>
+<!--boot-->
+</head>
+<body>
+<a class="skip" href="#dock">skip to the tree controls</a>
+
+<canvas id="scene" tabindex="0" aria-label="a christmas tree with faces as ornaments. drag or swipe to spin it. left and right arrows spin it with the keyboard." role="img"></canvas>
+<img id="fallback" alt="a christmas tree with faces on it" hidden>
+<div id="sky" aria-hidden="true"></div>
+
+<header class="bar">
+  <a class="brand" href="/">oomfmas</a>
+  <div class="bar-right">
+    <button class="ghost" id="spin-btn" type="button" title="spin the tree" aria-label="spin the tree">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+    <button class="ghost" id="share-btn" type="button" title="share this tree" aria-label="share this tree">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4 4 4M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<div id="home" class="screen">
+  <div class="say">
+    <h1>your oomfs<br>as ornaments</h1>
+    <p>type your @ below. one tap and you're on.</p>
+  </div>
+</div>
+
+<div id="tree-head" class="screen" hidden>
+  <div class="who">
+    <h1 id="tree-title">someone's tree</h1>
+    <p id="tree-count">0 oomfs on it</p>
+  </div>
+</div>
+
+<div id="banner" class="banner" hidden>
+  <button class="banner-main" id="banner-btn" type="button"></button>
+  <button class="banner-x" id="banner-x" type="button" aria-label="close">×</button>
+</div>
+
+<div class="spacer"></div>
+
+<div class="dock" id="dock">
+  <form id="join-form" class="join" novalidate>
+    <label class="sr" for="handle">your x username</label>
+    <div class="field">
+      <span aria-hidden="true">@</span>
+      <input id="handle" name="handle" type="text" inputmode="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="30" placeholder="your x username" required>
+    </div>
+    <button id="join-btn" class="go" type="submit">get on my tree</button>
+  </form>
+
+  <div id="joined" class="joined" hidden>
+    <div class="joined-top">
+      <div class="you">
+        <img id="you-face" alt="" width="40" height="40">
+        <div>
+          <strong id="you-handle">@you</strong>
+          <span id="you-trees">you're on 1 tree</span>
+        </div>
+      </div>
+      <div class="joined-actions">
+        <button class="go small" id="make-own" type="button">make your own</button>
+        <button class="ghost" id="share-btn-2" type="button" aria-label="share" title="share">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4 4 4M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="under">
+      <button class="link" id="whos" type="button">who's here</button>
+      <button class="link" id="manage-link" type="button" hidden>manage</button>
+      <button class="link" id="remove-me" type="button">remove me</button>
+    </div>
+  </div>
+
+  <p id="dock-hint" class="hint">no sign in. just your @.</p>
+  <p class="dock-foot">
+    <button class="link" id="sponsor-link" type="button">sponsor a present</button>
+    <a class="link" id="coffee-link" href="#" rel="noopener" target="_blank" hidden>buy me a coffee</a>
+  </p>
+</div>
+
+<dialog id="sheet-face" class="sheet">
+  <div class="sheet-in">
+    <button class="sheet-x" data-close aria-label="close">×</button>
+    <img id="face-img" class="big-face" alt="" width="160" height="160">
+    <h2 id="face-handle">@name</h2>
+    <p id="face-meta" class="muted"></p>
+    <div class="row">
+      <a id="face-link" class="go" href="#" target="_blank" rel="noopener">open on x</a>
+      <button class="ghost-line" id="face-remove" type="button" hidden>remove me</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="sheet-whos" class="sheet">
+  <div class="sheet-in">
+    <button class="sheet-x" data-close aria-label="close">×</button>
+    <h2>who's here</h2>
+    <p class="muted" id="whos-sub">newest first</p>
+    <ol id="whos-list" class="list"></ol>
+  </div>
+</dialog>
+
+<dialog id="sheet-manage" class="sheet">
+  <div class="sheet-in">
+    <button class="sheet-x" data-close aria-label="close">×</button>
+    <h2>your tree</h2>
+    <p class="muted">keep this link private. it's the only key to this tree.</p>
+    <div class="copy">
+      <input id="manage-url" type="text" readonly aria-label="private manage link">
+      <button class="go small" id="copy-manage" type="button">copy</button>
+    </div>
+    <p class="warn">if you lose it, you can't manage this tree again. anyone with it can remove people.</p>
+    <h3>the top row</h3>
+    <p class="muted">pick up to <span id="top-max">5</span>. bigger faces, gold rims. empty spots show on the tree.</p>
+    <div id="top-picker" class="picker"></div>
+    <h3>people</h3>
+    <ul id="manage-list" class="list admin"></ul>
+  </div>
+</dialog>
+
+<dialog id="sheet-sponsor" class="sheet">
+  <div class="sheet-in">
+    <button class="sheet-x" data-close aria-label="close">×</button>
+    <img id="sp-logo" class="sp-logo" alt="">
+    <p class="sp-tag">sponsor</p>
+    <h2 id="sp-name">sponsor</h2>
+    <p id="sp-line" class="muted"></p>
+    <a id="sp-visit" class="go" href="#" target="_blank" rel="sponsored noopener">visit</a>
+  </div>
+</dialog>
+
+<dialog id="sheet-share" class="sheet">
+  <div class="sheet-in">
+    <button class="sheet-x" data-close aria-label="close">×</button>
+    <h2>share your tree</h2>
+    <p class="muted" id="share-sub">the link shows your tree with real faces.</p>
+    <div class="share-preview"><canvas id="share-canvas" width="1080" height="1920"></canvas></div>
+    <div class="row">
+      <button class="go" id="share-go" type="button">share</button>
+      <button class="ghost-line" id="share-save" type="button">save picture</button>
+    </div>
+    <div class="row">
+      <button class="link" id="share-video" type="button">make a video</button>
+      <button class="link" id="share-still" type="button">just a picture</button>
+    </div>
+    <div class="seg" role="group" aria-label="video shape">
+      <button type="button" class="on" data-shape="9:16">phone</button>
+      <button type="button" data-shape="1:1">square</button>
+    </div>
+    <p class="muted small" id="share-note">video is 6–8s. if your phone can't do it, you get the picture.</p>
+    <p class="coffee-line" id="coffee-line" hidden>if this made you smile, <a id="coffee-line-link" href="#" target="_blank" rel="noopener">buy me a coffee</a>.</p>
+  </div>
+</dialog>
+
+<dialog id="sheet-coffee" class="sheet">
+  <div class="sheet-in">
+    <button class="sheet-x" data-close aria-label="close">×</button>
+    <h2>that's nice of you</h2>
+    <p class="muted">the tree stays free. coffee pays the server.</p>
+    <a id="coffee-go" class="go" href="#" target="_blank" rel="noopener">buy me a coffee</a>
+  </div>
+</dialog>
+
+<div id="sponsor-page" class="sponsor-page" hidden>
+  <div class="sp-wrap">
+    <a class="brand dark" href="/">oomfmas</a>
+    <h1>three presents.<br>under every tree.</h1>
+    <p class="sp-lede">a big one in the middle, two small ones either side. people tap them while they're spinning the tree. no banners, no popups, no autoplay.</p>
+
+    <div id="sp-presents" class="sp-presents" aria-label="the three present spots"></div>
+
+    <div class="sp-offer">
+      <h2>what you get</h2>
+      <ul>
+        <li>your logo on a present, under every tree on the site.</li>
+        <li>a card with your name, one line, and a visit button. no auto-opening.</li>
+        <li>presents stay plain in saved pictures and videos, except the live tree.</li>
+        <li>you're never in the top row or the link picture.</li>
+      </ul>
+      <p class="sp-price" id="sp-price" hidden></p>
+      <a class="go big" id="sp-contact" href="#" rel="noopener" hidden>ask about a present</a>
+      <p class="muted small" id="sp-no-contact" hidden>contact details aren't up yet. check back soon.</p>
+    </div>
+
+    <div class="sp-stats" id="sp-stats" hidden>
+      <div><b id="stat-trees">0</b><span>trees made</span></div>
+      <div><b id="stat-joins">0</b><span>faces on trees</span></div>
+      <div><b id="stat-visits">0</b><span>present visits</span></div>
+    </div>
+    <p class="muted small sp-foot">numbers come straight from this site's database. they stay hidden until they're worth showing.</p>
+    <p class="sp-foot"><a href="/" class="link dark-link">back to the tree</a></p>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<noscript>
+  <div class="noscript">this tree spins with javascript. you can still <a href="/sponsor">sponsor a present</a>.</div>
+</noscript>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "oomfmas",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "build": "bun build src/app.js --outfile public/app.js --minify --target browser"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "2.6.2"
+  },
+  "devDependencies": {
+    "three": "0.187.0"
+  }
+}

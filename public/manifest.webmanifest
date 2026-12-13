@@ -1,0 +1,12 @@
+{
+  "name": "oomfmas",
+  "short_name": "oomfmas",
+  "description": "your oomfs as christmas ornaments",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#26337f",
+  "theme_color": "#26337f",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

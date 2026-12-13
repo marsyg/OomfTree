@@ -1,0 +1,12 @@
+[
+  {
+    "name": "your company",
+    "logo": "your-logo.png",
+    "colour": "#2f8f83",
+    "line": "one short line about what you do",
+    "link": "https://example.com",
+    "spot": 1,
+    "start": "2026-12-14",
+    "end": "2026-12-25"
+  }
+]

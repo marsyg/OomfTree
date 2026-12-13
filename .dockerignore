@@ -1,0 +1,9 @@
+node_modules
+data
+.git
+test
+test-card*.png
+*.db
+*.db-wal
+*.db-shm
+.env
