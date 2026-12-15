@@ -203,7 +203,7 @@ function startDemo() {
   $('#banner').hidden = true;
   app.scene?.setLook(DEFAULT_LOOK);
   app.scene?.setMembers(demoMembers(), { owner: false });
-  if (app.scene) app.scene.spin = 3.4;
+  if (app.scene) app.scene.spin = 0;
   $('#join-btn').textContent = 'make my tree';
   $('#dock-hint').textContent = 'no sign in. just your @.';
   setDockMode('join');
@@ -249,7 +249,8 @@ async function startTree() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && app.treeId) refresh();
   });
-  if (app.scene) app.scene.spin = 2.4;
+  // the tree starts still (settle + sway give it life) so the first faces read
+  if (app.scene) app.scene.spin = 0;
 }
 
 function startPoll() {
@@ -363,6 +364,34 @@ function announce(ids) {
 // ---------------------------------------------------------------- forms
 
 function bindForms() {
+  // live avatar preview inside the field: letter first, photo when it loads
+  // (the server caches /face per handle, so this also warms your join drop)
+  {
+    const input = $('#handle');
+    const field = input.closest('.field');
+    const face = document.createElement('img');
+    face.className = 'field-face';
+    face.alt = '';
+    face.hidden = true;
+    field.insertBefore(face, input);
+    let timer = 0, shownFor = '';
+    const show = () => {
+      const h = cleanHandle(input.value);
+      if (!h || !validHandle(h)) { face.hidden = true; shownFor = ''; return; }
+      if (h.toLowerCase() === shownFor) return;
+      shownFor = h.toLowerCase();
+      face.hidden = false;
+      face.src = letterAvatar(h);
+      const probe = new Image();
+      probe.onload = () => { if (shownFor === h.toLowerCase()) face.src = probe.src; };
+      probe.onerror = () => {};
+      probe.src = '/face/' + encodeURIComponent(h);
+    };
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(show, 350); });
+    input.addEventListener('blur', show);
+    if (input.value) show();
+  }
+
   $('#join-form').addEventListener('submit', async e => {
     e.preventDefault();
     if (app.busy) return;
@@ -451,6 +480,7 @@ async function joinTree(handle) {
   app.handle = handle;
   try { localStorage.setItem(LS.handle, handle); } catch { /* fine */ }
   app.scene?.setLook(tree.look);
+  if (app.scene) app.scene.spin = 0;
   app.scene?.setMembers(tree.oomfs, { dropKeys: [String(tree.me.id)], owner: !!tree.owner });
   renderTree(tree);
   if (tree.trees != null) updateTreesCount(tree.trees);
@@ -860,6 +890,7 @@ async function makeVideo() {
     const out = await recordVideo(app.scene.renderer.domElement, app.scene, {
       width: size.w, height: size.h, handle, shape,
     });
+    app.scene.resize();
     if (!out) throw new Error('could not record');
     app.share.blob = out.blob;
     app.share.ext = out.ext;

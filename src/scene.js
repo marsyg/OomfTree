@@ -1,8 +1,9 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SKIES, TREES, LIGHTS, DEFAULT_LOOK, MAX_TOP, tiersFor } from '../looks.js';
 import { FaceAtlas } from './faces.js';
 import { Ornament } from './ornament.js';
-import { buildTier, makeTopper, makeLights, glowTexture, flakeTexture, tagTexture } from './geo.js';
+import { buildTier, makeTopper, makeLights, glowTexture, flakeTexture, tagTexture, matcapTexture, snowMatcapTexture } from './geo.js';
 
 const H = 8.75;          // top of the canopy
 const BASE_Y = 0.42;
@@ -13,6 +14,26 @@ const radiusAt = y => {
   const t = clamp((y - BASE_Y) / (H - BASE_Y), 0, 1);
   return MAX_R * Math.pow(1 - t, 0.9) + 0.24;
 };
+
+// widest a bough can reach at height y: skirt radius plus its lobes
+const ENVELOPE = 1.2;
+const envelopeAt = y => radiusAt(y) * ENVELOPE + 0.06;
+
+// crown of gold faces: sits on the tree's shoulder, not floating beside the
+// tip. slots are spaced evenly in screen-x, not by angle, so perspective
+// doesn't squeeze the ends together.
+const CROWN_Y = H - 2.8;
+const CROWN_HALF = 1.4;
+const CROWN_R = 2.0;
+const CROWN_CHORD = (2 * CROWN_HALF) / (MAX_TOP - 1);
+// rank (1..5, the owner's order) → slot index: first goes centre, then outward
+const CROWN_RANK = [2, 1, 3, 0, 4];
+
+// faces are drawn on a quad a little bigger than the face disc so the shader
+// can paint a dark backing ring behind it
+const FACE_GEO = 1.45;
+const FACE_RING = 1.24;                  // backing ring ends at this multiple of the face radius
+const FACE_FIT = FACE_RING / (0.985 * FACE_GEO);
 
 // ------------------------------------------------------------------ faces shader
 
@@ -38,18 +59,45 @@ const FRAGMENT = `
   varying vec3 vN;
   void main() {
     vec2 uv = vUv;
-    float d = length(uv - 0.5) * 2.0;
-    if (d > 0.985) discard;
+    // d = 1.0 is the edge of the face disc, 1.24 the outer edge of the backing
+    // ring — which is exactly the mid-point of the quad, so nothing gets clipped
+    float d = length(uv - 0.5) * 2.0 * 1.24;
     float top = vCell.z;
-    vec4 tex = texture2D(map, vCell.xy + (uv * 0.995 + 0.0025) * 0.0625);
+    if (d > 1.24) discard;
+    vec3 ldir = normalize(vec3(-0.35, 0.55, 0.75));
+    float lit = max(0.0, dot(normalize(vN), ldir));
+    float ramp = smoothstep(0.0, 0.35, lit);
+    if (d > 0.985) {
+      // dark green (bronze for the top row) backing so the face reads as a token,
+      // with a crescent shadow where the disc presses it on the light side
+      vec3 a = mix(vec3(0.035, 0.11, 0.08), vec3(0.33, 0.22, 0.04), top);
+      vec3 b = mix(vec3(0.09, 0.24, 0.17), vec3(0.62, 0.44, 0.12), top);
+      vec2 dir = normalize(uv - 0.5 + vec2(0.0001));
+      float arc = smoothstep(0.1, 0.9, dot(dir, normalize(vec2(0.7, -0.7))));
+      float crescent = 0.55 + 0.45 * (1.0 - arc * smoothstep(1.24, 0.99, d));
+      float edge = 1.0 - smoothstep(1.14, 1.24, d);
+      gl_FragColor = vec4(mix(a, b, lit) * crescent, edge * 0.95);
+      return;
+    }
+    // map the face disc back onto the whole atlas cell
+    vec2 cellUv = 0.5 + (uv - 0.5) * (1.24 / 0.985);
+    vec4 tex = texture2D(map, vCell.xy + (cellUv * 0.995 + 0.0025) * 0.0625);
     vec3 col = tex.rgb;
-    float light = 0.84 + 0.16 * max(0.0, dot(normalize(vN), normalize(vec3(-0.35, 0.55, 0.75))));
-    col *= light;
-    // soft white edge, gold for the top row
+    // domed bauble falloff: centre bright, edge shaded, plus a rolling glint
+    float dome = sqrt(max(0.0, 1.0 - pow(min(d, 1.0), 2.0)));
+    col *= (0.66 + 0.42 * ramp) * (0.82 + 0.28 * dome);
+    float glint = exp(-pow(length(uv - vec2(0.30, 0.70)) * 3.2, 2.0)) * 0.32 * ramp;
+    col += vec3(glint);
+    // fresnel edge so faces don't die flat when the tree turns them side-on
+    float fres = pow(1.0 - abs(normalize(vN).z), 2.0);
+    vec3 fresCol = mix(vec3(0.45, 0.55, 0.8), vec3(1.0, 0.78, 0.22), top);
+    col += fresCol * fres * 0.28;
+    // narrow rim, shaded with the face instead of pasted on
     vec3 rim = mix(vec3(0.99, 0.98, 0.99), vec3(1.0, 0.78, 0.22), top);
-    float ring = smoothstep(0.835, 0.875, d) * (1.0 - smoothstep(0.955, 0.99, d));
-    col = mix(col, rim, ring);
-    if (top > 0.5) col += rim * smoothstep(0.86, 0.98, d) * 0.28;
+    rim *= 0.55 + 0.45 * lit;
+    float ring = smoothstep(0.90, 0.935, d) * (1.0 - smoothstep(0.955, 0.985, d));
+    col = mix(col, rim, ring * 0.85);
+    if (top > 0.5) col += rim * smoothstep(0.86, 0.98, d) * 0.22;
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -60,6 +108,7 @@ function makeFaceMaterial(page) {
     vertexShader: VERT,
     fragmentShader: FRAGMENT,
     side: THREE.DoubleSide,
+    transparent: true,
   });
 }
 
@@ -67,19 +116,20 @@ function makeFaceMaterial(page) {
 
 function presentMesh(color, size, logo) {
   const g = new THREE.Group();
+  const mc = matcapTexture();
   const box = new THREE.Mesh(
     new THREE.BoxGeometry(size, size * 0.86, size * 0.86),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.62, metalness: 0.02 }),
+    new THREE.MeshMatcapMaterial({ color, matcap: mc }),
   );
   box.position.y = size * 0.43;
   g.add(box);
   const lid = new THREE.Mesh(
     new THREE.BoxGeometry(size * 1.06, size * 0.16, size * 0.94),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.5 }),
+    new THREE.MeshMatcapMaterial({ color, matcap: mc }),
   );
   lid.position.y = size * 0.86;
   g.add(lid);
-  const ribbon = new THREE.MeshStandardMaterial({ color: '#fff4e0', roughness: 0.45 });
+  const ribbon = new THREE.MeshMatcapMaterial({ color: '#fff4e0', matcap: mc });
   const r1 = new THREE.Mesh(new THREE.BoxGeometry(size * 0.17, size * 0.88, size * 0.9), ribbon);
   r1.position.y = size * 0.43; g.add(r1);
   const r2 = new THREE.Mesh(new THREE.BoxGeometry(size * 1.07, size * 0.88, size * 0.16), ribbon);
@@ -128,6 +178,9 @@ export class TreeScene {
     this.atlas = new FaceAtlas();
     this.rot = 0;
     this.spin = 0;
+    this.settling = false;
+    this.settled = false;
+    this.settleTarget = null;
     this.dragging = false;
     this.calm = 10;
     this.time = 0;
@@ -144,20 +197,15 @@ export class TreeScene {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     this.renderer.setClearAlpha(0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    // no lights, no tone mapping: every surface uses the same matcap family,
+    // so colours land exactly as authored and shading is one texture fetch
+    this.renderer.toneMapping = THREE.NoToneMapping;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(35, 1, 0.1, 90);
-
-    this.hemi = new THREE.HemisphereLight('#cfe3ff', '#ffffff', 1.05);
-    this.scene.add(this.hemi);
-    this.key = new THREE.DirectionalLight('#fff2d8', 2.1);
-    this.key.position.set(-5, 9, 7);
-    this.scene.add(this.key);
-    this.fill = new THREE.DirectionalLight('#b9c9ff', 0.55);
-    this.fill.position.set(5, 3, -6);
-    this.scene.add(this.fill);
+    this.scene.fog = new THREE.Fog(0xffffff, 45, 95);
+    this.camera = new THREE.PerspectiveCamera(27, 1, 0.1, 220);
+    this.ignite = 0.8;
+    this.squashT = 1;
 
     this.treeGroup = new THREE.Group();
     this.scene.add(this.treeGroup);
@@ -202,13 +250,23 @@ export class TreeScene {
     const skyTex = new THREE.CanvasTexture(skyCanvas);
     skyTex.colorSpace = THREE.SRGBColorSpace;
     const skyPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(240, 64),
-      new THREE.MeshBasicMaterial({ map: skyTex, depthWrite: false, depthTest: false }),
+      new THREE.PlaneGeometry(420, 160),
+      new THREE.MeshBasicMaterial({ map: skyTex, depthWrite: false, depthTest: false, fog: false }),
     );
-    skyPlane.position.set(0, 6.5, -60);
+    skyPlane.position.set(0, -30, -70);
     skyPlane.renderOrder = -100;
     this.skyPlane = skyPlane;
     this.scene.add(skyPlane);
+
+    // warm glow sitting low behind the tree, aligned with the old key light
+    const sun = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(), color: '#ffcf9b', transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, opacity: 0.22, fog: false,
+    }));
+    sun.scale.set(9, 9, 1);
+    sun.position.set(-16, 7, -38);
+    this.sunGlow = sun;
+    this.scene.add(sun);
 
     const fade = (() => {
       const c = document.createElement('canvas');
@@ -216,8 +274,8 @@ export class TreeScene {
       const x = c.getContext('2d');
       const g = x.createRadialGradient(128, 128, 12, 128, 128, 128);
       g.addColorStop(0, 'rgba(255,255,255,1)');
-      g.addColorStop(0.52, 'rgba(255,255,255,1)');
-      g.addColorStop(0.8, 'rgba(255,255,255,.55)');
+      g.addColorStop(0.6, 'rgba(255,255,255,1)');
+      g.addColorStop(0.85, 'rgba(255,255,255,.5)');
       g.addColorStop(1, 'rgba(255,255,255,0)');
       x.fillStyle = g; x.fillRect(0, 0, 256, 256);
       const t = new THREE.CanvasTexture(c);
@@ -226,10 +284,9 @@ export class TreeScene {
     })();
     this.groundFade = fade;
     const snow = new THREE.Mesh(
-      new THREE.CircleGeometry(30, 48),
-      new THREE.MeshStandardMaterial({
-        color: '#ffffff', roughness: 0.96, metalness: 0, emissive: '#e6ecff', emissiveIntensity: 0.22,
-        map: fade, transparent: true, depthWrite: false,
+      new THREE.CircleGeometry(58, 56),
+      new THREE.MeshBasicMaterial({
+        color: '#ffffff', map: fade, transparent: true, depthWrite: false,
       }),
     );
     snow.rotation.x = -Math.PI / 2;
@@ -255,38 +312,52 @@ export class TreeScene {
       new THREE.CircleGeometry(4.4, 30),
       new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
     );
+    this.shadowTex = shadowTex;
     shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.005;
+    shadow.position.set(0.9, 0.005, -0.6);
+    shadow.scale.set(1.15, 0.8, 1);
     this.scene.add(shadow);
 
-    // a low bank of snow in front of the tree for the presents to sit on
-    const bank = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 22, 12),
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.97, emissive: '#e6ecff', emissiveIntensity: 0.2 }),
-    );
-    bank.position.set(0, 0.02, 2.7);
-    bank.scale.set(3.0, 0.5, 1.3);
-    this.scene.add(bank);
+    // soft blob shadows under landed faces — one instanced mesh, height-gated
+    // in update() so a face only grounds itself as it reaches the snow
+    {
+      const sg = new THREE.CircleGeometry(0.5, 18);
+      sg.rotateX(-Math.PI / 2);
+      this.faceShadows = new THREE.InstancedMesh(sg, new THREE.MeshBasicMaterial({
+        map: shadowTex, transparent: true, depthWrite: false,
+      }), 300);
+      this.faceShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.faceShadows.frustumCulled = false;
+      this.faceShadows.renderOrder = 1;
+      this.scene.add(this.faceShadows);
+    }
 
-    // a few soft drifts so the ground isn't a flat disc
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2 + 0.4;
-      const r = 3.4 + (i % 4) * 1.1;
-      const m = new THREE.Mesh(
-        new THREE.SphereGeometry(1, 10, 6),
-        new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, emissive: '#e6ecff', emissiveIntensity: 0.18 }),
-      );
-      m.position.set(Math.sin(a) * r, -0.08, Math.cos(a) * r);
-      m.scale.set(1.4 + (i % 3) * 0.5, 0.28 + (i % 2) * 0.1, 1.1 + (i % 4) * 0.3);
-      m.rotation.y = a;
-      this.scene.add(m);
+    // the snow bank and drifts as one merged mesh — one draw instead of seventeen
+    {
+      const parts = [];
+      const put = (px, py, pz, sx, sy, sz, ry) => {
+        const g = new THREE.SphereGeometry(1, 14, 9);
+        const m = new THREE.Matrix4().compose(
+          new THREE.Vector3(px, py, pz),
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry || 0),
+          new THREE.Vector3(sx, sy, sz),
+        );
+        g.applyMatrix4(m);
+        parts.push(g);
+      };
+      put(0, 0.02, 2.7, 3.0, 0.5, 1.3, 0);
+      const merged = mergeGeometries(parts, false);
+      for (const q of parts) q.dispose();
+      this.driftMat = new THREE.MeshMatcapMaterial({ color: '#ffffff', matcap: snowMatcapTexture() });
+      const drifts = new THREE.Mesh(merged, this.driftMat);
+      this.scene.add(drifts);
     }
   }
 
   buildTrunk() {
     const trunk = new THREE.Mesh(
       new THREE.CylinderGeometry(0.26, 0.34, 0.9, 12),
-      new THREE.MeshStandardMaterial({ color: '#7a4a2c', roughness: 0.92 }),
+      new THREE.MeshMatcapMaterial({ color: '#8a5a34', matcap: matcapTexture() }),
     );
     trunk.position.y = 0.3;
     this.scene.add(trunk);
@@ -309,8 +380,8 @@ export class TreeScene {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     this.flakeSeed = seed;
     this.snow = new THREE.Points(geo, new THREE.PointsMaterial({
-      map: flakeTexture(), size: 0.12, transparent: true, depthWrite: false,
-      opacity: 0.85, sizeAttenuation: true,
+      map: flakeTexture(), size: 0.19, transparent: true, depthWrite: false,
+      opacity: 0.82, sizeAttenuation: true,
     }));
     this.snow.frustumCulled = false;
     this.scene.add(this.snow);
@@ -335,20 +406,21 @@ export class TreeScene {
     this.tierData = [];
     const span = H - BASE_Y;
     const step = span / (tiers + 0.2);
-    const tierH = step * 1.18;
+    // taller than the step so each skirt tucks under the one above it
+    const tierH = step * 1.42;
     for (let k = 0; k < tiers; k++) {
       const yBot = BASE_Y + k * step;
       const yTop = Math.min(H, yBot + tierH);
       const rBot = radiusAt(yBot + 0.08) * 1.04;
       const rTop = Math.max(0.14, radiusAt(yTop) * 0.58);
       const { geo, snow } = buildTier({ rBot, rTop, yBot, yTop, palette: tree, tier: k, seed });
-      const mat = new THREE.MeshStandardMaterial({
-        vertexColors: true, roughness: 0.82, metalness: 0.02, flatShading: false,
+      const mat = new THREE.MeshMatcapMaterial({
+        matcap: matcapTexture(), vertexColors: true,
       });
       const mesh = new THREE.Mesh(geo, mat);
       this.tierGroup.add(mesh);
       if (snow) {
-        const sm = new THREE.Mesh(snow, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.85, vertexColors: true }));
+        const sm = new THREE.Mesh(snow, new THREE.MeshMatcapMaterial({ color: '#ffffff', matcap: matcapTexture(), vertexColors: true }));
         this.tierGroup.add(sm);
       }
       this.tierData.push({ yTop, yBot, rTop, rBot, baseR: rBot });
@@ -357,12 +429,15 @@ export class TreeScene {
     // close the top of the tree with a proper little peak
     const tipGeo = new THREE.ConeGeometry(0.24, 0.66, 18, 1, false);
     tipGeo.translate(0, H + 0.22, 0);
-    const tipMesh = new THREE.Mesh(tipGeo, new THREE.MeshStandardMaterial({
-      color: tree[2], roughness: 0.82, metalness: 0.02,
+    const tipMesh = new THREE.Mesh(tipGeo, new THREE.MeshMatcapMaterial({
+      color: tree[2], matcap: matcapTexture(),
     }));
     this.tierGroup.add(tipMesh);
 
-    const lights = makeLights(this.tierData, this.look.lights, H);
+    // milestone ignition: lights and star halo brighten at the existing
+    // 5 / 30 / 150 tiers — nothing is hidden, the tree just wakes up
+    this.ignite = count < 5 ? 0.15 : count < 30 ? 0.5 : count < 150 ? 0.8 : 1;
+    const lights = makeLights(this.tierData, this.look.lights, H, this.ignite);
     this.lightsGroup.add(lights);
     this.lights = lights;
     const topper = makeTopper(this.look.topper, tree, H);
@@ -380,17 +455,28 @@ export class TreeScene {
     document.documentElement.style.setProperty('--sky-low', sky.low);
     document.documentElement.style.setProperty('--snow', sky.snow);
     document.documentElement.style.setProperty('--ink', sky.ink);
-    this.hemi.color.set(sky.low);
     this.ground.material.color.set(sky.snow);
+    if (this.driftMat) this.driftMat.color.set(sky.snow);
+    if (this.scene.fog) this.scene.fog.color.set(sky.low);
     if (this.skyCanvas && this.skyPlane) {
       const x = this.skyCanvas.getContext('2d');
-      const g = x.createLinearGradient(0, 0, 0, this.skyCanvas.height);
+      const hC = this.skyCanvas.height;
+      const g = x.createLinearGradient(0, 0, 0, hC);
+      // the plane runs from y = +50 down to y = -110; with the raised diorama
+      // camera the visible sky sits between roughly y = 3 and y = 34, so the
+      // gradient is spread across the top half of the canvas
       g.addColorStop(0, sky.top);
-      g.addColorStop(0.58, sky.mid);
+      g.addColorStop(0.35, sky.top);
+      g.addColorStop(0.55, sky.mid);
+      g.addColorStop(0.72, sky.low);
       g.addColorStop(1, sky.low);
       x.fillStyle = g;
-      x.fillRect(0, 0, this.skyCanvas.width, this.skyCanvas.height);
+      x.fillRect(0, 0, this.skyCanvas.width, hC);
       this.skyPlane.material.map.needsUpdate = true;
+    }
+    if (this.sunGlow) {
+      this.sunGlow.material.color.set(sky.sun);
+      this.sunGlow.material.opacity = sky.stars ? 0.26 : 0.16;
     }
   }
 
@@ -399,15 +485,25 @@ export class TreeScene {
     this.presentGroups = [];
     this.colliders = [];
     const spots = [
-      { spot: 1, x: 0, z: 3.12, size: 0.96 },
-      { spot: 2, x: -1.98, z: 2.86, size: 0.68 },
-      { spot: 3, x: 1.98, z: 2.86, size: 0.68 },
+      { spot: 1, x: 0, z: 2.92, size: 0.96 },
+      { spot: 2, x: -1.98, z: 2.68, size: 0.68 },
+      { spot: 3, x: 1.98, z: 2.68, size: 0.68 },
     ];
     const colours = ['#ef5d6c', '#3f8fdc', '#7ac47f'];
     for (const s of spots) {
       const sponsor = this.sponsors.find(x => x.spot === s.spot);
       const color = sponsor?.colour || colours[s.spot - 1];
       const group = new THREE.Group();
+      // tinted contact shadow so the present sits in the snow instead of floating
+      if (this.shadowTex) {
+        this._blobGeo = this._blobGeo || new THREE.CircleGeometry(0.5, 20).rotateX(-Math.PI / 2);
+        this._blobMat = this._blobMat || new THREE.MeshBasicMaterial({ map: this.shadowTex, transparent: true, depthWrite: false });
+        const blob = new THREE.Mesh(this._blobGeo, this._blobMat);
+        blob.scale.setScalar(s.size * 2.6);
+        blob.position.set(0.16, -0.26, -0.12);
+        blob.renderOrder = 1;
+        group.add(blob);
+      }
       const logo = this.logoTexture(sponsor);
       const box = presentMesh(color, s.size, logo);
       group.add(box);
@@ -417,7 +513,7 @@ export class TreeScene {
         tag.position.set(0, s.size * 0.47, s.size * 0.455);
         group.add(tag);
       }
-      group.position.set(s.x, 0.3, s.z);
+      group.position.set(s.x, 0.38, s.z);
       group.rotation.y = s.x === 0 ? 0 : -Math.sign(s.x) * 0.2;
       group.userData = { spot: s.spot, sponsor: sponsor || null, size: s.size };
       this.scene.add(group);
@@ -465,6 +561,7 @@ export class TreeScene {
     this.showEmpty = owner;
 
     const grew = this.members.length !== prev.length;
+    if (this.members.length > prev.length && prev.length > 0) this.squashT = 0;
     if (grew || this.tierData?.length !== tiersFor(this.members.length, 8)) {
       this.rebuildTree();
     }
@@ -494,18 +591,38 @@ export class TreeScene {
     this.buildSlots();
   }
 
-  sizeFor(m) {
+  baseSize() {
     const n = Math.max(1, this.members.length);
-    const base = 0.46 + 1.85 / Math.sqrt(n + 6);
-    if (!m.top) return base;
-    // one gold face can be big; five have to share the crown
-    const tops = Math.max(1, Math.min(5, this.members.filter(x => x.top).length));
-    return base * (1.24 - 0.055 * tops);
+    const base = 0.5 + 1.95 / Math.sqrt(n + 6);
+    // past 100 faces there is no room left at this size — shrink a touch more
+    // so the discs still clear each other on the busiest trees
+    if (n > 100) return Math.max(0.34, base - (n - 100) * 0.00072);
+    return base;
+  }
+
+  // size of a gold top-row face when k of them are on the crown. the chord
+  // between slots caps it so neighbours never overlap, however many there are.
+  topSizeFor(k) {
+    const base = this.baseSize();
+    k = clamp(k, 1, MAX_TOP);
+    if (k === 1) return Math.min(base * 1.08, CROWN_CHORD * 1.35);
+    return Math.min(base * (1.52 - 0.11 * k), CROWN_CHORD / 1.38);
+  }
+
+  sizeFor(m) {
+    if (!m.top) return this.baseSize();
+    return this.topSizeFor(this.members.filter(x => x.top).length || 1);
+  }
+
+  // ornaments hang clear of the boughs: bough envelope + face radius + backing ring
+  rFor(y, size) {
+    return envelopeAt(y) + 0.64 * size + 0.05;
   }
 
   layout() {
     const body = this.members.filter(m => !m.top);
-    const rFor = y => radiusAt(y) * 1.06 + 0.5;
+    const base = this.baseSize();
+    const rFor = y => this.rFor(y, base);
     const placed = new Map();
 
     // a nearly empty tree: put the few faces right where you can see them
@@ -517,15 +634,20 @@ export class TreeScene {
         placed.set(m.key, { x: Math.sin(a) * rFor(y), y, z: Math.cos(a) * rFor(y), angle: a });
       });
     } else {
-      const rows = clamp(Math.ceil(body.length / 5), 2, 20);
       const shortTree = body.length <= 8;
-      const yLo = shortTree ? 1.85 : 1.32;
-      const yHi = H - 2.55;
+      const yLo = shortTree ? 1.85 : 1.45;
+      const yHi = shortTree ? H - 3.75 : H - 3.55;
+      const spanY = yHi - yLo;
+      // rows are spaced one face apart vertically when there's room; when the
+      // tree is crowded they pack tighter (and stagger) so the rings stay round
+      const pitch = 1.05 * base;
+      const perRing = Math.max(4, Math.floor((Math.PI * 2 * ((rFor(yLo) + rFor(yHi)) / 2)) / pitch));
+      const rows = shortTree ? 2 : clamp(Math.max(Math.round(spanY / pitch), Math.ceil(body.length / perRing)), 2, 16);
 
       // distribute the body over rings, wider rings get more faces
       const heights = [], weights = [];
       for (let i = 0; i < rows; i++) {
-        const y = rows === 1 ? (yLo + yHi) / 2 : yLo + (i / (rows - 1)) * (yHi - yLo);
+        const y = rows === 1 ? (yLo + yHi) / 2 : yLo + (i / (rows - 1)) * spanY;
         heights.push(y);
         weights.push(rFor(y));
       }
@@ -538,32 +660,48 @@ export class TreeScene {
       for (let r = 0; r < rows; r++) {
         const cnt = counts[r], y = heights[r];
         const r0 = rFor(y);
-        const off = r * 0.9 + (r % 2 ? 0.5 : 0);
-        const span = cnt <= 3 ? 1.4 : cnt <= 5 ? 2.1 : Math.PI * 2;
-        const base = span < 6.2 ? -span / 2 : off;
+        // every ring is centred on the front (angle 0) so the resting tree faces you
+        const span = cnt <= 3 ? Math.min(1.5, 0.62 * cnt) : cnt <= 5 ? Math.min(2.4, 0.52 * cnt) : Math.PI * 2;
+        const full = span >= 6.2;
+        // odd rows shift by half a face, so rows nest instead of stacking on top of each other
+        const stepA = span / Math.max(1, cnt);
+        const baseA = (full ? -Math.PI : -span / 2) + (r % 2 ? stepA * 0.5 : 0);
         for (let i = 0; i < cnt && idx < body.length; i++, idx++) {
-          const a = base + ((i + 0.5) / Math.max(1, cnt)) * span;
+          const a = baseA + ((i + 0.5) / Math.max(1, cnt)) * span;
           placed.set(body[idx].key, { x: Math.sin(a) * r0, y, z: Math.cos(a) * r0, angle: a });
         }
       }
     }
 
-    // top rows sit in a wide, shallow crown round the shoulders of the tree
+    // the owner's row: a fixed, shallow gold crown on the front shoulder. slots
+    // never move; a face's rank (owner's order, 1..5) picks its slot once, so
+    // adding another top face never shuffles the ones already there.
     const tops = this.members.filter(m => m.top).slice(0, MAX_TOP);
-    const slotY = H - 1.85;
     const ids = this.members.map(m => m.key);
-    const slotR = radiusAt(slotY) + 0.62;
     const topSlots = [];
     for (let i = 0; i < MAX_TOP; i++) {
-      const u = MAX_TOP === 1 ? 0.5 : i / (MAX_TOP - 1);
-      const a = (u - 0.5) * 2.1;
-      topSlots.push({ x: Math.sin(a) * slotR, y: slotY, z: Math.cos(a) * slotR, angle: a });
+      const u = MAX_TOP === 1 ? 0 : (i / (MAX_TOP - 1) - 0.5) * 2;
+      const x = u * CROWN_HALF;
+      const z = Math.sqrt(Math.max(0.1, CROWN_R * CROWN_R - x * x));
+      topSlots.push({
+        x,
+        y: CROWN_Y + 0.1 - 0.24 * u * u,
+        z,
+        angle: Math.atan2(x, z),
+      });
     }
     this.topSlotsData = topSlots;
-    tops.forEach((m, i) => {
-      const s = topSlots[i];
-      if (s) placed.set(m.key, s);
-    });
+    const used = new Set();
+    const ranked = [...tops].sort((a, b) => (a.top || 99) - (b.top || 99));
+    for (const m of ranked) {
+      const rank = Number(m.top);
+      let slot = rank >= 1 && rank <= MAX_TOP ? CROWN_RANK[rank - 1] : undefined;
+      if (slot == null || used.has(slot)) slot = CROWN_RANK.find(i => !used.has(i));
+      if (slot == null) continue;
+      used.add(slot);
+      placed.set(m.key, topSlots[slot]);
+    }
+    this.crownTaken = used;
     this.placed = placed;
     this.order = ids;
 
@@ -584,19 +722,25 @@ export class TreeScene {
   buildSlots() {
     while (this.slotGroup.children.length) {
       const c = this.slotGroup.children.pop();
+      c.traverse?.(o => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
       c.geometry?.dispose?.();
       c.material?.dispose?.();
     }
     if (!this.showEmpty) return;
-    const filled = this.members.filter(m => m.top).length;
     const slots = this.topSlotsData || [];
-    for (let i = filled; i < MAX_TOP; i++) {
+    // rings are always drawn at the size a face would be if all five slots filled,
+    // so they never overlap each other or resize as tops are added
+    const ringR = 0.43 * this.topSizeFor(MAX_TOP);
+    const tube = Math.max(0.024, ringR * 0.085);
+    const taken = this.crownTaken || new Set();
+    for (let i = 0; i < MAX_TOP; i++) {
+      if (taken.has(i)) continue;
       const s = slots[i];
       if (!s) continue;
       const g = new THREE.Group();
       const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(0.3, 0.026, 8, 34),
-        new THREE.MeshStandardMaterial({ color: '#ffd24d', emissive: '#b87a09', emissiveIntensity: 0.4, roughness: 0.35, metalness: 0.45 }),
+        new THREE.TorusGeometry(ringR, tube, 8, 36),
+        new THREE.MeshMatcapMaterial({ color: '#ffd24d', matcap: matcapTexture() }),
       );
       g.add(ring);
       g.position.set(s.x, s.y, s.z);
@@ -611,7 +755,7 @@ export class TreeScene {
     while (this.meshes.length < this.atlas.pages.length) {
       const page = this.atlas.pages[this.meshes.length];
       const n = 256;
-      const geo = new THREE.PlaneGeometry(1, 1);
+      const geo = new THREE.PlaneGeometry(FACE_GEO, FACE_GEO);
       const meta = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3);
       meta.setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute('aMeta', meta);
@@ -710,18 +854,32 @@ export class TreeScene {
     this.calm = 0;
   }
 
+  // one framing for live page, stills and video: high-angle telephoto diorama,
+  // lifted clear of the phone dock
+  frameCamera(w, h) {
+    const aspect = w / h;
+    this.camera.aspect = aspect;
+    const boxH = 9.35, boxW = 6.35;
+    let pad = 1.26, shiftX = 0, lookY = 4.1;
+    if (aspect > 1.55) { pad = 1.4; shiftX = -1.4; lookY = 4.55; }
+    else if (aspect > 1.15) { pad = 1.34; shiftX = -0.7; lookY = 4.35; }
+    const visH = Math.max(boxH, boxW / aspect) * pad;
+    const dist = (visH / 2) / Math.tan((this.camera.fov / 2) * Math.PI / 180);
+    this.camera.position.set(shiftX, lookY + dist * 0.35, dist);
+    this.camera.lookAt(shiftX, lookY, 0);
+    this.camera.updateProjectionMatrix();
+    this.dist = dist;
+    if (this.scene.fog) {
+      this.scene.fog.near = dist * 1.35;
+      this.scene.fog.far = dist * 2.6;
+    }
+  }
+
   // Render one frame at an exact size (for sharing) without touching the page.
   renderAt(width, height) {
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(width, height, false);
-    this.camera.aspect = width / height;
-    const boxH = 9.35, boxW = 6.35;
-    const pad = width / height > 0.9 ? 1.3 : 1.18;
-    const visH = Math.max(boxH, boxW / (width / height)) * pad;
-    const dist = (visH / 2) / Math.tan((this.camera.fov / 2) * Math.PI / 180);
-    this.camera.position.set(0, 6.9, dist);
-    this.camera.lookAt(0, 5.5, 0);
-    this.camera.updateProjectionMatrix();
+    this.frameCamera(width, height);
     this.renderer.render(this.scene, this.camera);
     return this.renderer.domElement;
   }
@@ -738,6 +896,8 @@ export class TreeScene {
     const hits = ray.intersectObjects(targets, true);
     for (const h of hits) {
       if (h.object.isInstancedMesh && h.instanceId != null) {
+        // ignore the empty corners of the quad: only the disc and its ring count
+        if (h.uv && Math.hypot(h.uv.x - 0.5, h.uv.y - 0.5) * 2 * FACE_RING > 1.26) continue;
         const idx = h.instanceId;
         const meshPage = h.object.userData.page;
         const member = this.members.find((m, i) => Math.floor(i / 256) === meshPage && i % 256 === idx);
@@ -762,38 +922,69 @@ export class TreeScene {
   resize() {
     const w = this.canvas.clientWidth || window.innerWidth;
     const h = this.canvas.clientHeight || window.innerHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // busy trees step down a pixel tier — DOM text stays native-res regardless
+    const dprCap = this.members.length > 100 ? 1.5 : 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
-    const aspect = w / h;
-    this.camera.aspect = aspect;
-    const boxH = 9.35, boxW = 6.35;
-    let pad = 1.34, shiftX = 0, lookY = 5.7;
-    if (aspect > 1.55) { pad = 1.64; shiftX = -2.7; lookY = 5.15; }
-    else if (aspect > 1.15) { pad = 1.5; shiftX = -1.2; lookY = 5.45; }
-    const visH = Math.max(boxH, boxW / aspect) * pad;
-    const dist = (visH / 2) / Math.tan((this.camera.fov / 2) * Math.PI / 180);
-    this.camera.position.set(shiftX, 6.9, dist);
-    this.camera.lookAt(shiftX, lookY, 0);
-    this.camera.updateProjectionMatrix();
-    this.dist = dist;
+    this.frameCamera(w, h);
   }
 
   update(dt) {
     const t = (this.time += dt);
-    let spin = this.spin;
+    const TWO = Math.PI * 2;
     if (!this.dragging) {
-      // friction, and a slow idle sway once it's calm
+      // friction
       this.spin *= Math.exp(-1.22 * dt);
       if (Math.abs(this.spin) < 0.08) this.spin = 0;
-      if (Math.abs(this.spin) < 1.2) {
-        this.rot += Math.sin(t * 0.5) * 0.00075 + Math.sin(t * 0.23 + 1) * 0.0004;
-      }
     }
-    spin = this.spin;
-    this.rot += this.spin * dt;
+    if (this.dragging) {
+      this.settling = false;
+      this.settled = false;
+      this.settleTarget = null;
+      this.rot += this.spin * dt;
+    } else if (this.settling) {
+      if (Math.abs(this.spin) >= 0.9) {
+        // kicked again mid-settle: go back to plain spinning
+        this.settling = false;
+        this.settleTarget = null;
+        this.rot += this.spin * dt;
+      } else {
+        // ease round to the nearest front-facing turn so the crown and front
+        // rings always come back to the camera
+        const diff = this.settleTarget - this.rot;
+        this.rot += diff * (1 - Math.exp(-4 * dt));
+        if (Math.abs(diff) < 0.002) { this.rot = this.settleTarget; this.settling = false; this.settled = true; }
+      }
+    } else if (this.settled) {
+      if (Math.abs(this.spin) >= 0.3) {
+        this.settled = false;
+        this.rot += this.spin * dt;
+      } else {
+        // slow idle sway around the settled front
+        this.rot += (Math.sin(t * 0.5) * 0.045 + Math.sin(t * 0.23 + 1) * 0.024) * dt;
+      }
+    } else if (Math.abs(this.spin) < 0.25) {
+      // the spin has died out — start settling on the nearest full turn
+      this.settleTarget = Math.round(this.rot / TWO) * TWO;
+      this.settling = true;
+      const diff = this.settleTarget - this.rot;
+      this.rot += diff * (1 - Math.exp(-4 * dt));
+      if (Math.abs(diff) < 0.002) { this.rot = this.settleTarget; this.settling = false; this.settled = true; }
+    } else {
+      this.rot += this.spin * dt;
+    }
+    const spin = this.spin;
     this.treeGroup.rotation.y = this.rot;
     this.treeGroup.rotation.x = this.dragging ? this.dragTilt * 0.35 : 0;
+    // a little squash-and-stretch when someone lands on the tree
+    if (this.squashT < 1) {
+      this.squashT = Math.min(1, this.squashT + dt / 0.55);
+      const sq = Math.sin(Math.PI * this.squashT);
+      this.treeGroup.scale.set(1 + 0.028 * sq, 1 - 0.045 * sq, 1 + 0.028 * sq);
+    } else if (this.treeGroup.scale.y !== 1) {
+      this.treeGroup.scale.set(1, 1, 1);
+    }
 
     if (Math.abs(spin) > 2.2) this.calm = 0;
     else this.calm += dt;
@@ -825,7 +1016,7 @@ export class TreeScene {
       if (!o) { i++; continue; }
       o.update(dt, ctx);
       o.world(this.rot, pos);
-      const size = o.size;
+      const size = o.size * FACE_FIT;   // quad is bigger than the face disc; keep the face at `size`
       scl.set(size, size, 1);
       const page = Math.floor(i / 256), cell = i % 256;
       const mesh = this.meshes[page];
@@ -837,8 +1028,26 @@ export class TreeScene {
         const col = cell % 16, row = Math.floor(cell / 16);
         mesh.geometry.attributes.aMeta.setXYZ(cell, col / 16, 1 - (row + 1) / 16, o.top ? 1 : 0);
       }
+      // blob shadow on the snow once a face is down or nearly down
+      if (this.faceShadows && i < 300) {
+        this._m = this._m || new THREE.Matrix4();
+        if (o.state === 'grounded' || (o.state === 'flying' && pos.y < 1.3)) {
+          const fade = o.state === 'grounded' ? 1 : Math.max(0.25, 1 - pos.y / 1.6);
+          const bs = o.size * 2.3 * fade;
+          this._sp = this._sp || new THREE.Vector3();
+          this._sp.set(pos.x + 0.18, 0.035, pos.z - 0.12);
+          this._ss = this._ss || new THREE.Vector3();
+          this._ss.set(bs, bs, bs);
+          this._qi = this._qi || new THREE.Quaternion();
+          this._m.compose(this._sp, this._qi, this._ss);
+        } else {
+          this._m.makeScale(0, 0, 0);
+        }
+        this.faceShadows.setMatrixAt(i, this._m);
+      }
       i++;
     }
+    if (this.faceShadows) this.faceShadows.instanceMatrix.needsUpdate = true;
 
     // empty top slots gently pulse and always face the viewer
     for (const s of this.slotGroup.children) {
@@ -853,16 +1062,16 @@ export class TreeScene {
     // snow
     const p = this.snow.geometry.attributes.position;
     for (let j = 0; j < p.count; j++) {
-      let y = p.getY(j) - (0.24 + this.flakeSeed[j] * 0.5) * dt;
+      let y = p.getY(j) - (0.15 + this.flakeSeed[j] * 0.34) * dt;
       if (y < 0) y = 11 + Math.random() * 2;
       p.setY(j, y);
       p.setX(j, p.getX(j) + Math.sin(t * 0.5 + j) * 0.006 * dt);
     }
     p.needsUpdate = true;
 
-    // topper glow breathe
+    // topper glow breathe, brighter as the tree ignites at its milestones
     if (this.topper) {
-      const s = 2.7 + Math.sin(t * 1.6) * 0.16;
+      const s = (2.7 + Math.sin(t * 1.6) * 0.16) * (0.5 + 0.75 * (this.ignite ?? 0.8));
       const sprite = this.topper.children[0];
       if (sprite) sprite.scale.setScalar(s);
       this.topper.rotation.y = -this.rot * 0.2;

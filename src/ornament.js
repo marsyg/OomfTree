@@ -28,7 +28,7 @@ export class Ornament {
     this.page = 0; this.instance = 0;
     this.quat = new THREE.Quaternion();
     this.groundQuat = new THREE.Quaternion();
-    this.groundQuat.setFromAxisAngle(X, -1.05).multiply(_q.setFromAxisAngle(Y, Math.random() * Math.PI * 2));
+    this.groundQuat.setFromAxisAngle(X, rand(-0.8, -0.55)).multiply(_q.setFromAxisAngle(Y, Math.random() * Math.PI * 2));
     this.phase = Math.random() * Math.PI * 2;
     this.fuse = 0.06 + Math.random() * 0.6 + (top ? 0.12 : 0) + size * 0.2;
     this.returnDelay = 0.45 + Math.random() * 0.5 + (top ? 0.18 : 0);
@@ -96,13 +96,15 @@ export class Ornament {
     this.x = wx; this.z = wz;
     this.vx = wvx + wx * 0 + wz * tang + ox * rand(1.1, 2.6);
     this.vy = Math.max(this.vy, 0) + rand(1.7, 3.6);
-    this.vz = wvz - wx * tang + oz * rand(1.1, 2.6);
+    // bias the landing toward the front snow bank, where the camera can see it
+    const frontBias = wz < 0.6 ? rand(0.9, 2.1) : rand(0, 0.5);
+    this.vz = wvz - wx * tang + oz * rand(1.1, 2.6) + frontBias;
     this.state = 'flying';
     this.t = 0; this.hot = 0; this.bounces = 0;
-    // tumble away, then settle face-up in the snow with a random twist
+    // tumble away, then settle propped face-up in the snow at a readable angle
     this.flyFrom = this.quat.clone();
     this.landQuat = new THREE.Quaternion()
-      .setFromAxisAngle(X, -1.05 + rand(-0.28, 0.28))
+      .setFromAxisAngle(X, rand(-0.8, -0.55))
       .multiply(_q.setFromAxisAngle(Y, Math.random() * Math.PI * 2));
     this.groundQuat.copy(this.landQuat);
   }
@@ -263,6 +265,7 @@ export class Ornament {
     const yaw = outward * (0.14 + 0.55 * sideOn);
     const tiltZ = clamp((this.x - this.hx) * 0.9 + speed * 0.006, -0.4, 0.4);
     const tiltX = clamp(-(this.z - this.hz) * 0.8, -0.35, 0.35);
-    this.quat.setFromEuler(_e.set(tiltX * 0.6, yaw, tiltZ * 0.6, 'YXZ'));
+    // lean slightly back so discs stay round from the raised diorama camera
+    this.quat.setFromEuler(_e.set(tiltX * 0.6 - 0.16, yaw, tiltZ * 0.6, 'YXZ'));
   }
 }

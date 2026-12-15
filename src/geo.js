@@ -3,7 +3,59 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { LIGHTS } from '../looks.js';
 import { seeded } from './demo.js';
 
-let _glow = null, _flake = null;
+let _glow = null, _flake = null, _matcap = null, _snowcap = null;
+
+// brighter matcap for snow surfaces so banks/drifts stay snow-white, not grey
+export function snowMatcapTexture() {
+  if (_snowcap) return _snowcap;
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const x = c.getContext('2d');
+  x.fillStyle = '#eef1f6';
+  x.fillRect(0, 0, 256, 256);
+  let g = x.createRadialGradient(88, 72, 8, 88, 72, 150);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.5, 'rgba(255,255,255,.4)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  g = x.createRadialGradient(196, 208, 20, 196, 208, 190);
+  g.addColorStop(0, 'rgba(110,130,175,.38)');
+  g.addColorStop(1, 'rgba(110,130,175,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  _snowcap = new THREE.CanvasTexture(c);
+  _snowcap.colorSpace = THREE.SRGBColorSpace;
+  return _snowcap;
+}
+
+// one painted sphere texture that *is* the lighting — every standard material
+// gets replaced by matcap so the whole scene shares one pre-lit family
+export function matcapTexture() {
+  if (_matcap) return _matcap;
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const x = c.getContext('2d');
+  x.fillStyle = '#b9beb4';
+  x.fillRect(0, 0, 256, 256);
+  // warm key light, top-left
+  let g = x.createRadialGradient(88, 72, 8, 88, 72, 150);
+  g.addColorStop(0, 'rgba(255,252,240,1)');
+  g.addColorStop(0.45, 'rgba(255,246,222,.55)');
+  g.addColorStop(1, 'rgba(255,246,222,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  // soft shadow toward bottom-right, faintly cool
+  g = x.createRadialGradient(196, 208, 20, 196, 208, 190);
+  g.addColorStop(0, 'rgba(24,34,52,.62)');
+  g.addColorStop(1, 'rgba(24,34,52,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  // warm snow bounce along the bottom edge
+  g = x.createLinearGradient(0, 150, 0, 256);
+  g.addColorStop(0, 'rgba(255,196,150,0)');
+  g.addColorStop(1, 'rgba(255,196,150,.30)');
+  x.fillStyle = g; x.fillRect(0, 0, 256, 256);
+  _matcap = new THREE.CanvasTexture(c);
+  _matcap.colorSpace = THREE.SRGBColorSpace;
+  return _matcap;
+}
 
 export function glowTexture() {
   if (_glow) return _glow;
@@ -63,73 +115,126 @@ function paintFlat(geo, hex) {
   return geo;
 }
 
-// One layer of the tree: a slim cone for the body, plus rings of fat bough
-// blobs around the rim. The blobs are what make it read as branches.
+// One layer of the tree: an overlapping skirt of branches with a scalloped
+// rim, plus a dark inner cone so you can't see through the gaps. The skirts
+// are what make it read as a fir instead of a stack of rings.
 export function buildTier({ rBot, rTop, yBot, yTop, palette, tier, seed }) {
   const rand = seeded(seed + tier * 131);
   const h = Math.max(0.4, yTop - yBot);
-  const rAt = u => rBot + (rTop - rBot) * u;
-  const parts = [];
-  const snow = [];
+  const SEG = 72, ROWS = 8;
+  const lobes = Math.max(5, Math.round(3 + rBot * 2.1));
+  const ph = rand() * Math.PI * 2;
+  const ph2 = rand() * Math.PI * 2;
 
-  const core = new THREE.CylinderGeometry(Math.max(0.14, rTop * 1.02), rBot * 0.94, h, 40, 2, true);
-  core.translate(0, (yBot + yTop) / 2, 0);
-  paint(core, palette[2], palette[0], yBot, yTop);
-  parts.push(core);
+  const cBot = new THREE.Color(palette[2]);
+  const cMid = new THREE.Color(palette[1]);
+  const cTop = new THREE.Color(palette[0]);
+  const cTip = new THREE.Color(palette[3]);
 
-  const ring = (count, y, r, sx, sy, sz, snowChance, tint) => {
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + (tier % 2) * (Math.PI / count) * 0.5 + (rand() - 0.5) * 0.05;
-      const hx = sx * (0.95 + rand() * 0.12);
-      const hy = sy * (0.92 + rand() * 0.16);
-      const hz = sz * (0.95 + rand() * 0.12);
-      const blob = new THREE.SphereGeometry(1, 7, 5);
-      blob.scale(hx, hy, hz);
-      blob.translate(0, 0, r);
-      blob.rotateY(a);
-      blob.translate(0, y, 0);
-      const v = rand();
-      paintFlat(blob, v < 0.1 ? palette[3] : v < 0.38 ? palette[1] : tint);
-      parts.push(blob);
-      if (rand() < snowChance) {
-        const cap = new THREE.SphereGeometry(1, 6, 4);
-        cap.scale(hx * 0.86, hy * 0.22, hz * 0.86);
-        cap.translate(0, 0, r);
-        cap.rotateY(a);
-        cap.translate(0, y + hy * 0.9, 0);
-        paintFlat(cap, '#fdfdff');
-        snow.push(cap);
-      }
+  const cols = SEG + 1, rows = ROWS + 1;
+  const pos = new Float32Array(cols * rows * 3);
+  const col = new Float32Array(cols * rows * 3);
+  const idx = [];
+  const c = new THREE.Color();
+
+  for (let j = 0; j < rows; j++) {
+    const v = j / ROWS;
+    const amp = Math.pow(1 - v, 1.25);
+    const rLin = rTop + (rBot - rTop) * Math.pow(1 - v, 1.12);
+    for (let i = 0; i < cols; i++) {
+      const th = (i / SEG) * Math.PI * 2;
+      const w = Math.sin(lobes * th + ph);
+      const w2 = Math.sin(2 * lobes * th + ph2);
+      const rr = rLin * (1 + amp * (0.1 * w + 0.042 * w2));
+      const yy = yBot + v * h - amp * (0.08 * w + 0.028 * w2 + 0.03);
+      const k = j * cols + i;
+      pos[k * 3] = Math.sin(th) * rr;
+      pos[k * 3 + 1] = yy;
+      pos[k * 3 + 2] = Math.cos(th) * rr;
+
+      if (v < 0.45) c.copy(cBot).lerp(cMid, v / 0.45);
+      else c.copy(cMid).lerp(cTop, (v - 0.45) / 0.55);
+      // lobe crests catch light, valleys fall deep into shade — asymmetric so
+      // the tiers read as clumps of boughs, not a sine-wave lampshade
+      const lobe = w > 0 ? 1 + 0.10 * amp * w : 1 + 0.45 * amp * w;
+      c.multiplyScalar(Math.max(0.3, lobe + 0.12 * amp * w2));
+      // the skirt above shadows this one: a dark band along the underside…
+      if (v < 0.35) c.multiplyScalar(0.48 + 0.52 * (v / 0.35));
+      // …but the snow underneath bounces warm light back onto the bottom rim
+      if (v < 0.15) c.lerp(new THREE.Color('#ffe9d2'), 0.28 * (1 - v / 0.15));
+      // a little frost on the tips of the lobes
+      if (v < 0.14 && w > 0.7) c.lerp(cTip, 0.36 * (1 - v / 0.14) * (w - 0.7) / 0.3);
+      col[k * 3] = c.r; col[k * 3 + 1] = c.g; col[k * 3 + 2] = c.b;
     }
-  };
+  }
+  for (let j = 0; j < ROWS; j++) {
+    for (let i = 0; i < SEG; i++) {
+      const a = j * cols + i, b = a + 1, d = a + cols, e = d + 1;
+      idx.push(a, b, d, b, e, d);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
 
-  const n = Math.max(7, Math.round((Math.PI * 2 * rBot) / 1.06));
-  // the big scalloped rim of the layer
-  ring(n, yBot + h * 0.07, rAt(0.07) * 0.97, 0.52, 0.3, 0.57, 0.28, palette[2]);
-  // a few tufts partway up so the flank isn't bare
-  ring(Math.max(3, Math.round(n * 0.5)), yBot + h * 0.52, rAt(0.52) * 0.92, 0.34, 0.2, 0.4, 0.08, palette[1]);
-
-  // painted needles so the silhouette isn't perfectly smooth
-  const needles = Math.round(6 + rBot * 2.4);
-  for (let i = 0; i < needles; i++) {
-    const u = 0.14 + rand() * 0.76;
-    const rr = rAt(u) * 0.96;
-    const a = rand() * Math.PI * 2;
-    const twig = new THREE.SphereGeometry(1, 5, 4);
-    const len = 0.16 + rand() * 0.12;
-    twig.scale(0.06 + rand() * 0.03, 0.04 + rand() * 0.025, len);
-    twig.translate(0, 0, rr + len * 0.35);
-    twig.rotateY(a);
-    twig.translate(0, yBot + 0.14 + u * (h - 0.24), 0);
-    paintFlat(twig, rand() < 0.25 ? palette[3] : rand() < 0.65 ? palette[2] : palette[1]);
-    parts.push(twig);
+  // inner body: closed enough that no sky shows through the overlaps.
+  // kept much darker than the skirt so gaps read as depth, not more tree
+  const core = new THREE.CylinderGeometry(Math.max(0.12, rTop * 0.92), rBot * 0.8, h, 28, 1, true);
+  core.translate(0, (yBot + yTop) / 2, 0);
+  core.deleteAttribute('uv');
+  paint(core, palette[1], palette[0], yBot, yTop);
+  {
+    const ca = core.attributes.color;
+    for (let i = 0; i < ca.count; i++) { ca.setXYZ(i, ca.getX(i) * 0.5, ca.getY(i) * 0.5, ca.getZ(i) * 0.5); }
   }
 
-  const geo = mergeGeometries(parts, false);
-  for (const q of parts) q.dispose();
-  const snowGeo = snow.length ? mergeGeometries(snow, false) : null;
-  for (const q of snow) q.dispose();
-  return { geo, snow: snowGeo };
+  const snowGeo = snowClumps();
+  const finish = g => {
+    if (!snowGeo) return { geo: g, snow: null };
+    const all = mergeGeometries([g, snowGeo], false);
+    g.dispose(); snowGeo.dispose();
+    return { geo: all, snow: null };
+  };
+
+  if (tier === 0) {
+    // flat-ish underside so the tree sits on the snow instead of hovering
+    const under = new THREE.CircleGeometry(rBot * 0.82, 28);
+    under.rotateX(Math.PI / 2);
+    under.translate(0, yBot, 0);
+    under.deleteAttribute('uv');
+    paintFlat(under, palette[0]);
+    const both = mergeGeometries([geo, core, under], false);
+    geo.dispose(); core.dispose(); under.dispose();
+    return finish(both);
+  }
+  const merged = mergeGeometries([geo, core], false);
+  geo.dispose(); core.dispose();
+  return finish(merged);
+
+  // little snow clumps sitting on the rim of the strongest lobes, merged into
+  // the tier itself — same material, no extra draw call
+  function snowClumps() {
+    const parts = [];
+    for (let j = 0; j < lobes; j++) {
+      if (rand() > 0.55) continue;
+      const th = (Math.PI / 2 - ph + Math.PI * 2 * j) / lobes;
+      const cap = new THREE.SphereGeometry(1, 7, 4);
+      const arc = (Math.PI * 2 * rBot) / lobes;
+      cap.scale(Math.max(0.14, arc * 0.3), 0.055 + rand() * 0.035, 0.2 + rand() * 0.07);
+      cap.translate(0, 0, rBot * 1.03);
+      cap.rotateY(th);
+      cap.translate(0, yBot + 0.02, 0);
+      cap.deleteAttribute('uv');
+      paintFlat(cap, '#fdfdff');
+      parts.push(cap);
+    }
+    if (!parts.length) return null;
+    const mergedSnow = mergeGeometries(parts, false);
+    for (const q of parts) q.dispose();
+    return mergedSnow;
+  }
 }
 
 function starShape(outer = 1, inner = 0.42) {
@@ -166,13 +271,13 @@ export function makeTopper(kind, palette, H) {
   if (kind === 'heart') {
     const geo = new THREE.ExtrudeGeometry(heartShape(), { depth: 0.18, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.04, bevelSegments: 2 });
     geo.center();
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-      color: '#ff4d6d', emissive: '#d61f45', emissiveIntensity: 0.45, roughness: 0.35, metalness: 0.05, side: THREE.DoubleSide,
+    const mesh = new THREE.Mesh(geo, new THREE.MeshMatcapMaterial({
+      color: '#ff6b8a', matcap: matcapTexture(), side: THREE.DoubleSide,
     }));
     mesh.scale.setScalar(0.62);
     g.add(mesh);
   } else if (kind === 'bow') {
-    const mat = new THREE.MeshStandardMaterial({ color: '#e5304a', emissive: '#8d0f24', emissiveIntensity: 0.3, roughness: 0.38, metalness: 0.1 });
+    const mat = new THREE.MeshMatcapMaterial({ color: '#f04b63', matcap: matcapTexture() });
     for (const side of [-1, 1]) {
       const loop = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.17, 8, 18, Math.PI * 1.35), mat);
       loop.rotation.set(0.25, side * 0.55, side * 0.7);
@@ -189,8 +294,8 @@ export function makeTopper(kind, palette, H) {
   } else {
     const geo = new THREE.ExtrudeGeometry(starShape(1, 0.43), { depth: 0.2, bevelEnabled: true, bevelSize: 0.07, bevelThickness: 0.05, bevelSegments: 2 });
     geo.center();
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
-      color: '#ffd24d', emissive: '#ffab1f', emissiveIntensity: 0.55, roughness: 0.3, metalness: 0.25, side: THREE.DoubleSide,
+    const mesh = new THREE.Mesh(geo, new THREE.MeshMatcapMaterial({
+      color: '#ffaa1a', matcap: matcapTexture(), side: THREE.DoubleSide,
     }));
     mesh.scale.setScalar(0.66);
     g.add(mesh);
@@ -198,40 +303,50 @@ export function makeTopper(kind, palette, H) {
   return g;
 }
 
-export function makeLights(tierData, palette, H) {
+export function makeLights(tierData, palette, H, ignite = 0.8) {
   const group = new THREE.Group();
-  const n = Math.min(150, 44 + tierData.length * 13);
-  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
   const colors = LIGHTS[palette];
-  const radiusAt = y => {
-    const t = Math.max(0, Math.min(1, (y - 0.45) / Math.max(0.1, H - 0.45)));
-    const R = tierData[0]?.baseR || 2.4;
-    return (R * Math.pow(1 - t, 0.94) + 0.6 * t) * 1.015 + 0.03;
-  };
+  // bulbs sit on each skirt's exposed band — the part between its rim and the
+  // tier above — instead of orbiting on an imaginary cone
+  const dots = [];
+  tierData.forEach((t, k) => {
+    const h = Math.max(0.2, t.yTop - t.yBot);
+    const count = Math.max(5, Math.round(t.rBot * 8.5));
+    for (let i = 0; i < count; i++) {
+      const v = 0.06 + (i % 3) * 0.09;                      // three loose rows per skirt
+      const a = (i / count) * Math.PI * 2 + k * 0.73 + (i % 2) * 0.17;
+      const rLin = t.rTop + (t.rBot - t.rTop) * Math.pow(1 - v, 1.12);
+      const amp = Math.pow(1 - v, 1.25);
+      const r = rLin * (1 + amp * 0.1) + 0.04;
+      dots.push({
+        x: Math.sin(a) * r, y: t.yBot + v * h, z: Math.cos(a) * r,
+        c: colors[(i + k) % colors.length],
+      });
+    }
+  });
+  const n = Math.min(150, dots.length);
+  const stride = dots.length / Math.max(1, n);
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  const c = new THREE.Color();
   for (let i = 0; i < n; i++) {
-    const t = i / (n - 1);
-    const y = 1.0 + t * (H - 1.6);
-    const a = i * 2.42 + Math.sin(i * 1.7) * 0.25;
-    const r = radiusAt(y);
-    pos[i * 3] = Math.sin(a) * r;
-    pos[i * 3 + 1] = y;
-    pos[i * 3 + 2] = Math.cos(a) * r;
-    const c = new THREE.Color(colors[i % colors.length]);
+    const p = dots[Math.floor(i * stride)];
+    pos[i * 3] = p.x; pos[i * 3 + 1] = p.y; pos[i * 3 + 2] = p.z;
+    c.set(p.c);
     col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   const glow = new THREE.Points(geo, new THREE.PointsMaterial({
-    map: glowTexture(), size: 0.4, vertexColors: true, transparent: true,
-    blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.7, sizeAttenuation: true,
+    map: glowTexture(), size: 0.52 * (0.78 + 0.34 * ignite), vertexColors: true, transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.42 + 0.5 * ignite, sizeAttenuation: true,
   }));
   glow.frustumCulled = false;
   group.add(glow);
   const coreGeo = geo.clone();
   const core = new THREE.Points(coreGeo, new THREE.PointsMaterial({
-    map: flakeTexture(), size: 0.13, vertexColors: true, transparent: true,
-    depthWrite: false, opacity: 0.95, sizeAttenuation: true,
+    map: flakeTexture(), size: 0.16, vertexColors: true, transparent: true,
+    depthWrite: false, opacity: 0.55 + 0.45 * ignite, sizeAttenuation: true,
   }));
   core.frustumCulled = false;
   group.add(core);

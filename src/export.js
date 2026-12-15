@@ -66,18 +66,16 @@ export async function recordVideo(sourceCanvas, scene, { width, height, handle, 
   rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
 
   let raf = 0;
-  const srcAspect = () => sourceCanvas.width / sourceCanvas.height;
-  const dstAspect = width / height;
+  const t0 = performance.now();
   const draw = () => {
     raf = requestAnimationFrame(draw);
-    const sw = sourceCanvas.width, sh = sourceCanvas.height;
-    let sx, sy, cw, ch;
-    if (srcAspect() > dstAspect) {
-      ch = sh; cw = sh * dstAspect; sx = (sw - cw) / 2; sy = 0;
-    } else {
-      cw = sw; ch = sw / dstAspect; sx = 0; sy = (sh - ch) * 0.16;
-    }
-    ctx.drawImage(sourceCanvas, sx, sy, cw, ch, 0, 0, width, height);
+    // choreograph the yeet: ramp up over 0.8s (a detach wave, not a strobe),
+    // then let friction and the settle ease do their work
+    const el = (performance.now() - t0) / 1000;
+    if (el < 0.8) scene.spin = 14 * (el / 0.8);
+    // render at the export size with the same framing as stills — no crop
+    const src = scene.renderAt(width, height);
+    ctx.drawImage(src, 0, 0, width, height);
     const g = ctx.createLinearGradient(0, height * 0.82, 0, height);
     g.addColorStop(0, 'rgba(20,10,45,0)');
     g.addColorStop(1, 'rgba(20,10,45,.46)');
@@ -97,12 +95,11 @@ export async function recordVideo(sourceCanvas, scene, { width, height, handle, 
     ctx.textAlign = 'left';
   };
 
-  scene.kickHard();
+  scene.spin = 0;
   rec.start(250);
   draw();
-  await wait(1500);
-  scene.spin = 0;
-  await wait(shape === '1:1' ? 5000 : 5200);
+  // ~7s: ramp + detach wave, land in the snow, hold, hop back, settle front
+  await wait(shape === '1:1' ? 6800 : 7000);
   rec.stop();
   cancelAnimationFrame(raf);
   await new Promise(resolve => { rec.onstop = resolve; });
